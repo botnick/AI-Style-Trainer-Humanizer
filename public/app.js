@@ -403,7 +403,7 @@ function renderPresetOptions() {
 
   const currentValue = extraPresetInput.value;
   const optionsHtml = [
-    '<option value="" selected>เน€เธฅเธทเธญเธ preset เน€เธเธดเนเธก...</option>',
+    '<option value="" selected>เลือก preset เพิ่ม...</option>',
     ...getPromptPresetEntries().map(([key, preset]) => (
       `<option value="${escapeHtml(key)}">${escapeHtml(preset.label || key)}</option>`
     )),
@@ -937,6 +937,10 @@ function renderNerdTrainVisual(summary, rawValue) {
     'เทรนเมื่อ': summary.trainedAt || '-',
     'ไฟล์ต้นทาง': summary.sourceFile || '-',
     'Hash': summary.hash || '-',
+    'analysis coverage': summary.analysis?.coverage || '-',
+    'analysis passes': summary.analysis?.chunkCount || 0,
+    'persona retries': summary.classification?.personaRetryCount || 0,
+    'persona fallback': summary.classification?.personaFallbackCount || 0,
     'แคช': summary.cached ? 'ใช่' : 'ไม่ใช่',
   });
 
@@ -1005,6 +1009,18 @@ function updateNerdTrainStats(rawValue) {
     sourceFile: rawValue.sourceFile || null,
     hash: rawValue.hash || null,
     cached: Boolean(rawValue.cached),
+    analysis: {
+      coverage: rawValue.analysis?.coverage || rawValue.brandContext?.analysisMeta?.coverage || null,
+      chunkCount: rawValue.analysis?.chunkCount || rawValue.brandContext?.analysisMeta?.chunkCount || 0,
+      analyzedRecordCount: rawValue.analysis?.analyzedRecordCount || rawValue.brandContext?.analysisMeta?.analyzedRecordCount || 0,
+    },
+    classification: {
+      personaRetryCount: rawValue.classification?.personaRetryCount || rawValue.brandContext?.classificationMeta?.personaRetryCount || 0,
+      personaRepairUsed: Boolean(rawValue.classification?.personaRepairUsed || rawValue.brandContext?.classificationMeta?.personaRepairUsed),
+      personaRepairCount: rawValue.classification?.personaRepairCount || rawValue.brandContext?.classificationMeta?.personaRepairCount || 0,
+      personaFallbackCount: rawValue.classification?.personaFallbackCount || rawValue.brandContext?.classificationMeta?.personaFallbackCount || 0,
+      personaFallbackRatio: rawValue.classification?.personaFallbackRatio || rawValue.brandContext?.classificationMeta?.personaFallbackRatio || 0,
+    },
     dataset: {
       totalMessages: stats.totalMessages || 0,
       keptMessages: stats.keptMessages || 0,
@@ -1182,6 +1198,9 @@ async function trainStyle() {
   trainBtn.disabled = true;
   loadCurrentBtn.disabled = true;
   setSkeleton(styleSkeletonTargets, true);
+  if (useAI) {
+    setStatus(styleStatusEl, 'Reading the dataset and preparing full cleaned analysis for AI...', { loading: true });
+  }
 
   // Simulate read phase progress
   await sleep(300);
@@ -1191,6 +1210,10 @@ async function trainStyle() {
     setTrainPhase('analyze');
     setTrainProgressFill(35);
     setStatus(styleStatusEl, 'AI กำลังสกัด Brand Voice, Tone & Mood จากข้อมูลจริง...', { loading: true });
+  }
+
+  if (useAI) {
+    setStatus(styleStatusEl, 'AI is running multi-pass Brand Voice analysis across the full cleaned dataset...', { loading: true });
   }
 
   try {
@@ -1210,6 +1233,7 @@ async function trainStyle() {
     setTrainProgressFill(75);
     setStatus(styleStatusEl, 'กำลังสร้าง Prompt จากผลวิเคราะห์...', { loading: true });
     await sleep(200);
+    setStatus(styleStatusEl, 'Building prompts from the synthesized full-data style guide...', { loading: true });
 
     const data = await response.json();
     if (!response.ok) {
@@ -1223,9 +1247,18 @@ async function trainStyle() {
     applyStyleResult(data);
 
     const hasAI = data?.brandContext?.aiAnalysis ? ' + AI Analysis' : '';
+    const passSummary = data?.analysis?.chunkCount ? ` | ${data.analysis.chunkCount} analysis passes` : '';
+    const fallbackSummary = Number(data?.classification?.personaFallbackCount || 0) > 0
+      ? ` | fallback ${data.classification.personaFallbackCount}`
+      : '';
     setStatus(
       styleStatusEl,
       `เทรนสำเร็จ${hasAI} | kept ${data?.stats?.keptMessages || 0}/${data?.stats?.totalMessages || 0} ข้อความ`,
+      { type: 'success' },
+    );
+    setStatus(
+      styleStatusEl,
+      `Training complete${hasAI}${passSummary}${fallbackSummary} | kept ${data?.stats?.keptMessages || 0}/${data?.stats?.totalMessages || 0} messages`,
       { type: 'success' },
     );
   } catch (error) {
@@ -1736,7 +1769,7 @@ async function loadSavedChatStats() {
   updateNerdChatStats(null);
 }
 
-function renderPresetOptions() {
+function renderPresetOptionsLegacyMojibake() {
   if (!extraPresetInput) {
     return;
   }

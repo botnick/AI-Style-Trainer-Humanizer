@@ -444,12 +444,14 @@ function createApp(options = {}) {
 
   function createTrainingAiRunner({ apiKey, model }) {
     return async function runTrainingTask(taskPayload) {
+      const isPersonaTask = taskPayload.task === 'persona_classification';
+      const isSynthesisTask = taskPayload.task === 'style_analysis_synthesis';
       const response = await callOpenRouter({
         apiKey,
         model,
-        temperature: taskPayload.task === 'persona_classification' ? 0 : 0.2,
+        temperature: isPersonaTask ? 0 : 0.2,
         top_p: 0.9,
-        max_tokens: taskPayload.task === 'persona_classification' ? 1400 : 2200,
+        max_tokens: isPersonaTask ? 2200 : (isSynthesisTask ? 2600 : 1800),
         messages: [
           { role: 'system', content: taskPayload.systemPrompt },
           { role: 'user', content: taskPayload.userContent },
@@ -615,6 +617,7 @@ function createApp(options = {}) {
         resolvedMode: promptResult.styleInfo.resolvedMode,
         factBlock: promptResult.styleInfo.factBlock,
         profile: validationProfile,
+        outputLanguage: payload.outputLanguage,
       });
 
       const styleInfo = {
@@ -756,6 +759,7 @@ function createApp(options = {}) {
           resolvedMode: promptResult.styleInfo.resolvedMode,
           factBlock: promptResult.styleInfo.factBlock,
           profile: styleTrainer.getValidationProfile(promptResult.styleInfo.resolvedMode),
+          outputLanguage: payload.outputLanguage,
         });
 
         usageTotals.promptTokens += Number(raw?.usage?.prompt_tokens || 0);

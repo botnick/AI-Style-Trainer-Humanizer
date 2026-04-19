@@ -8,6 +8,7 @@ const {
   CONSISTENCY_MODES,
   LANGUAGE_NAMES,
   DEFAULT_OUTPUT_LANGUAGE,
+  getOutputLanguageMeta,
 } = require('./promptConfig');
 const {
   buildPromptBlocks,
@@ -35,6 +36,44 @@ const DEFAULT_BUDGET_CONFIG = Object.freeze({
     maxExampleChars: 100,
     includeChecklist: false,
   },
+});
+
+const STYLE_GUIDE_SCHEMA = Object.freeze({
+  summary: 'short Thai summary',
+  brandVoice: 'Thai description',
+  toneAndMood: 'Thai description',
+  vocabularyAndPhrasing: 'Thai description',
+  sentenceRhythm: 'Thai description',
+  formalityAndParticles: 'Thai description',
+  formattingHabits: 'Thai description',
+  structureAndFlow: 'Thai description',
+  personality: 'Thai description',
+  naturalImperfections: 'Thai description',
+  emojiUsage: 'Thai description',
+  mentionUsage: 'Thai description',
+  headingUsage: 'Thai description',
+  lengthPreference: 'Thai description',
+  signaturePhrases: ['phrase 1', 'phrase 2'],
+  openings: ['opening 1', 'opening 2'],
+  closings: ['closing 1', 'closing 2'],
+  forbiddenPatterns: ['pattern 1', 'pattern 2'],
+  personaNotes: {
+    incident_status: 'Thai description',
+    feature_promo: 'Thai description',
+    general_update: 'Thai description',
+    community_engagement: 'Thai description',
+  },
+});
+
+const STYLE_ANALYSIS_CHUNK_CONFIG = Object.freeze({
+  maxCharsPerChunk: 6000,
+  maxRecordsPerChunk: 20,
+});
+
+const PERSONA_CLASSIFIER_CONFIG = Object.freeze({
+  batchSize: 18,
+  retryAttempts: 2,
+  fallbackRatioThreshold: 0.4,
 });
 
 const STOP_TOKENS = new Set([
@@ -248,6 +287,194 @@ function classifyMessagePersona(text) {
     return { persona: 'general_update', source: 'fallback' };
   }
   return { persona: 'community_engagement', source: 'fallback' };
+}
+
+function normalizePersonaName(value) {
+  const source = String(value || '')
+    .trim()
+    .toLowerCase();
+  if (!source) {
+    return '';
+  }
+
+  const compact = source
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^\w]/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  if (CANONICAL_PERSONAS.includes(compact)) {
+    return compact;
+  }
+
+  const aliasMap = {
+    incident: 'incident_status',
+    incidentstatus: 'incident_status',
+    incident_update: 'incident_status',
+    outage: 'incident_status',
+    status: 'incident_status',
+    feature: 'feature_promo',
+    promo: 'feature_promo',
+    featurepromo: 'feature_promo',
+    feature_launch: 'feature_promo',
+    launch: 'feature_promo',
+    general: 'general_update',
+    update: 'general_update',
+    announcement: 'general_update',
+    community: 'community_engagement',
+    engagement: 'community_engagement',
+    thanks: 'community_engagement',
+    thankyou: 'community_engagement',
+  };
+  if (aliasMap[compact]) {
+    return aliasMap[compact];
+  }
+
+  const noUnderscore = compact.replace(/_/g, '');
+  if (aliasMap[noUnderscore]) {
+    return aliasMap[noUnderscore];
+  }
+
+  return '';
+}
+
+function readPersonaRecordId(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    return '';
+  }
+  const candidates = [
+    item.id,
+    item.messageId,
+    item.message_id,
+    item.recordId,
+    item.record_id,
+    item.key,
+  ];
+  for (const candidate of candidates) {
+    const value = String(candidate || '').trim();
+    if (value) {
+      return value;
+    }
+  }
+  return '';
+}
+
+function readPersonaLabel(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    return '';
+  }
+  const candidates = [
+    item.persona,
+    item.label,
+    item.intent,
+    item.category,
+    item.type,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizePersonaName(candidate);
+    if (normalized) {
+      return normalized;
+    }
+  }
+  return '';
+}
+
+function collectPersonaAssignmentsFromArray(items) {
+  const assignments = new Map();
+  if (!Array.isArray(items)) {
+    return assignments;
+  }
+
+  for (const item of items) {
+    const id = readPersonaRecordId(item);
+    const persona = readPersonaLabel(item);
+    if (!id || !persona) {
+      continue;
+    }
+    assignments.set(String(id), persona);
+  }
+  return assignments;
+}
+
+function collectPersonaAssignmentsFromObject(obj) {
+  const assignments = new Map();
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return assignments;
+  }
+
+  const arrayFields = ['assignments', 'results', 'data', 'items', 'messages', 'classification'];
+  for (const field of arrayFields) {
+    const fromArray = collectPersonaAssignmentsFromArray(obj[field]);
+    for (const [id, persona] of fromArray.entries()) {
+      assignments.set(id, persona);
+    }
+  }
+
+  if (assignments.size) {
+    return assignments;
+  }
+
+  for (const [key, value] of Object.entries(obj)) {
+    const id = String(key || '').trim();
+    const persona = normalizePersonaName(value);
+    if (!id || !persona) {
+      continue;
+    }
+    assignments.set(id, persona);
+  }
+  return assignments;
+}
+
+function parsePersonaAssignmentsFromJson(rawText) {
+  const arrayParsed = extractJsonArray(rawText);
+  if (Array.isArray(arrayParsed)) {
+    const assignments = collectPersonaAssignmentsFromArray(arrayParsed);
+    if (assignments.size) {
+      return assignments;
+    }
+  }
+
+  const objectParsed = extractJsonObject(rawText);
+  if (objectParsed && typeof objectParsed === 'object') {
+    const assignments = collectPersonaAssignmentsFromObject(objectParsed);
+    if (assignments.size) {
+      return assignments;
+    }
+  }
+
+  return new Map();
+}
+
+function repairPersonaAssignmentsFromText(rawText) {
+  const source = String(rawText || '');
+  if (!source.trim()) {
+    return new Map();
+  }
+
+  const assignments = new Map();
+  const objectChunks = source.match(/\{[^{}]{0,400}\}/g) || [];
+  for (const chunk of objectChunks) {
+    const idMatch = chunk.match(/["']?(?:id|message[_ ]?id|record[_ ]?id|key)["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)["']?/i);
+    const personaMatch = chunk.match(/["']?(?:persona|label|intent|category|type)["']?\s*[:=]\s*["']?([A-Za-z0-9_\-\s]+)["']?/i);
+    const id = String(idMatch?.[1] || '').trim();
+    const persona = normalizePersonaName(personaMatch?.[1] || '');
+    if (!id || !persona) {
+      continue;
+    }
+    assignments.set(id, persona);
+  }
+
+  const pairMatches = source.matchAll(/([A-Za-z0-9_-]{1,80})\s*(?:->|=>|:)\s*(incident_status|feature_promo|general_update|community_engagement|incident|feature|general|community|engagement|promo|status|update)/gi);
+  for (const match of pairMatches) {
+    const id = String(match?.[1] || '').trim();
+    const persona = normalizePersonaName(match?.[2] || '');
+    if (!id || !persona) {
+      continue;
+    }
+    assignments.set(id, persona);
+  }
+
+  return assignments;
 }
 
 function tokenizeForSearch(text) {
@@ -672,9 +899,158 @@ function buildAIAnalysisPrompt(records, brandContext) {
   };
 }
 
-function buildPersonaClassificationPrompt(records, brandContext) {
+function getStyleGuideSchemaText() {
+  return JSON.stringify(STYLE_GUIDE_SCHEMA, null, 2);
+}
+
+function buildChunkedStyleAnalysisInputs(records, brandContext, options = {}) {
+  const sourceRecords = Array.isArray(records) ? records : [];
+  const normalizedRecords = sourceRecords
+    .map((record) => ({
+      ...record,
+      cleanedText: normalizeWhitespace(record.cleanedText),
+    }))
+    .filter((record) => record.cleanedText);
+
+  const maxCharsPerChunk = Number.isFinite(options.maxCharsPerChunk)
+    ? Math.max(1200, Math.floor(options.maxCharsPerChunk))
+    : STYLE_ANALYSIS_CHUNK_CONFIG.maxCharsPerChunk;
+  const maxRecordsPerChunk = Number.isFinite(options.maxRecordsPerChunk)
+    ? Math.max(1, Math.floor(options.maxRecordsPerChunk))
+    : STYLE_ANALYSIS_CHUNK_CONFIG.maxRecordsPerChunk;
+
+  const rawChunks = [];
+  let currentRecords = [];
+  let currentCharCount = 0;
+
+  const pushChunk = () => {
+    if (!currentRecords.length) {
+      return;
+    }
+    rawChunks.push({
+      records: currentRecords,
+      charCount: currentCharCount,
+    });
+    currentRecords = [];
+    currentCharCount = 0;
+  };
+
+  for (const record of normalizedRecords) {
+    const messageBlock = `--- [${record.persona}] (${record.id}) ---\n${record.cleanedText}`;
+    const separatorChars = currentRecords.length ? 2 : 0;
+    const wouldOverflow = currentRecords.length
+      && (
+        currentRecords.length >= maxRecordsPerChunk
+        || currentCharCount + separatorChars + messageBlock.length > maxCharsPerChunk
+      );
+
+    if (wouldOverflow) {
+      pushChunk();
+    }
+
+    const chunkSeparatorChars = currentRecords.length ? 2 : 0;
+    currentRecords.push({
+      ...record,
+      analysisBlock: messageBlock,
+    });
+    currentCharCount += chunkSeparatorChars + messageBlock.length;
+
+    if (currentRecords.length >= maxRecordsPerChunk || currentCharCount >= maxCharsPerChunk) {
+      pushChunk();
+    }
+  }
+
+  pushChunk();
+
+  const brandName = brandContext?.guildName || 'the brand';
+  const channelName = brandContext?.channelName || 'announcement';
+  const totalChunks = rawChunks.length || 1;
+
+  return rawChunks.map((chunk, index) => {
+    const chunkIndex = index + 1;
+    const recordCount = chunk.records.length;
+    const messagesBlock = chunk.records.map((record) => record.analysisBlock).join('\n\n');
+
+    return {
+      task: 'style_analysis_chunk',
+      chunkIndex,
+      totalChunks,
+      recordCount,
+      charCount: chunk.charCount,
+      recordIds: chunk.records.map((record) => record.id),
+      records: chunk.records,
+      systemPrompt: [
+        'You are a Thai brand writing analyst.',
+        `Analyze chunk ${chunkIndex}/${totalChunks} for "${brandName}" in channel "${channelName}".`,
+        `This chunk contains ${recordCount} cleaned real messages from the training dataset.`,
+        'Return ONLY valid JSON. No markdown, no code fences, no commentary.',
+        'Use Thai for all descriptive values in the JSON.',
+        'If a signal is unclear from this chunk alone, use an empty string or empty array instead of guessing.',
+        'Focus on what makes the writing sound human, Thai-native, brand-consistent, and not AI-generated.',
+        'forbiddenPatterns must capture wording or habits that make the output sound robotic, generic, translated, or off-brand.',
+        'The JSON must follow this exact schema:',
+        getStyleGuideSchemaText(),
+      ].join('\n'),
+      userContent: [
+        `Chunk ${chunkIndex}/${totalChunks} contains ${recordCount} cleaned messages from ${brandName}.`,
+        'These messages preserve useful body text plus embed/attachment text while dropping noise-only lines.',
+        '',
+        messagesBlock,
+        '',
+        'Analyze only the observed writing signals in this chunk.',
+        'Do not guess missing traits. Leave unknown fields empty.',
+      ].join('\n'),
+    };
+  });
+}
+
+function buildFinalStyleSynthesisPrompt({
+  chunkReports,
+  brandContext,
+  profiles,
+  commonPatterns,
+  analysisMeta,
+}) {
+  const brandName = brandContext?.guildName || 'the brand';
+  const channelName = brandContext?.channelName || 'announcement';
+
+  const synthesisPayload = {
+    analysisCoverage: analysisMeta?.coverage || 'full_cleaned',
+    analyzedRecordCount: analysisMeta?.analyzedRecordCount || 0,
+    chunkCount: analysisMeta?.chunkCount || 0,
+    analyzedCharCount: analysisMeta?.analyzedCharCount || 0,
+    profiles,
+    commonPatterns,
+    chunkAnalyses: chunkReports.map((report) => ({
+      chunkIndex: report.chunkIndex,
+      recordCount: report.recordCount,
+      charCount: report.charCount,
+      analysis: report.analysis,
+    })),
+  };
+
+  return {
+    task: 'style_analysis_synthesis',
+    systemPrompt: [
+      'You are a Thai brand writing analyst.',
+      `Synthesize a final brand style guide for "${brandName}" in channel "${channelName}" from chunk analyses that together cover the full cleaned dataset.`,
+      'Return ONLY valid JSON. No markdown, no code fences, no commentary.',
+      'Use Thai for all descriptive values in the JSON.',
+      'Prefer signals that recur across chunks. Ignore one-off outliers unless they are strongly supported by profiles/commonPatterns.',
+      'Use profiles and commonPatterns to calibrate length, structure, openings, closings, and persona-specific notes.',
+      'Focus on what makes the writing sound human, Thai-native, brand-consistent, and not AI-generated.',
+      'forbiddenPatterns must capture wording or habits that make the output sound robotic, generic, translated, or off-brand.',
+      'The JSON must follow this exact schema:',
+      getStyleGuideSchemaText(),
+    ].join('\n'),
+    userContent: JSON.stringify(synthesisPayload, null, 2),
+  };
+}
+
+function buildPersonaClassificationPrompt(records, brandContext, options = {}) {
   const brandName = brandContext?.guildName || 'the brand';
   const allowed = CANONICAL_PERSONAS.join(', ');
+  const strict = Boolean(options.strict);
   const examples = records.map((record) => ({
     id: record.id,
     text: record.cleanedText,
@@ -688,6 +1064,8 @@ function buildPersonaClassificationPrompt(records, brandContext) {
     'Each item must be: {"id":"message-id","persona":"one-allowed-persona"}',
     'Choose the closest communicative intent from the allowed personas even if the boundaries overlap.',
     'Focus on the job of the message, not specific keywords.',
+    strict ? `The JSON array must include exactly ${records.length} items, one per input id.` : '',
+    strict ? 'If the response is not valid JSON array, it is considered a failed output.' : '',
   ].join('\n');
 
   return {
@@ -838,45 +1216,202 @@ function buildStructuredStyleGuide({
   return styleGuide;
 }
 
+async function analyzeFullCleanedCorpus({
+  records,
+  brandContext,
+  profiles,
+  commonPatterns,
+  analyzeWithAI,
+}) {
+  if (typeof analyzeWithAI !== 'function') {
+    throw new Error('AI style analysis is required for training.');
+  }
+
+  const chunkInputs = buildChunkedStyleAnalysisInputs(records, brandContext);
+  if (!chunkInputs.length) {
+    throw new Error('No cleaned messages available for AI style analysis.');
+  }
+
+  const chunkReports = [];
+  for (const chunkInput of chunkInputs) {
+    const rawChunkAnalysis = await analyzeWithAI({
+      task: chunkInput.task,
+      systemPrompt: chunkInput.systemPrompt,
+      userContent: chunkInput.userContent,
+      chunkIndex: chunkInput.chunkIndex,
+      totalChunks: chunkInput.totalChunks,
+      chunkRecordCount: chunkInput.recordCount,
+      chunkRecordIds: chunkInput.recordIds,
+      analysisCoverage: 'full_cleaned',
+    });
+
+    if (!rawChunkAnalysis || typeof rawChunkAnalysis !== 'string' || rawChunkAnalysis.trim().length < 20) {
+      throw new Error(`AI style analysis chunk ${chunkInput.chunkIndex}/${chunkInput.totalChunks} returned empty output.`);
+    }
+
+    const parsedChunkAnalysis = extractJsonObject(rawChunkAnalysis);
+    if (!parsedChunkAnalysis || typeof parsedChunkAnalysis !== 'object' || Array.isArray(parsedChunkAnalysis)) {
+      throw new Error(`AI style analysis chunk ${chunkInput.chunkIndex}/${chunkInput.totalChunks} returned invalid JSON.`);
+    }
+
+    chunkReports.push({
+      chunkIndex: chunkInput.chunkIndex,
+      recordCount: chunkInput.recordCount,
+      charCount: chunkInput.charCount,
+      analysis: parsedChunkAnalysis,
+    });
+  }
+
+  const analysisMeta = {
+    coverage: 'full_cleaned',
+    chunkCount: chunkInputs.length,
+    analyzedRecordCount: chunkInputs.reduce((sum, chunk) => sum + chunk.recordCount, 0),
+    analyzedCharCount: chunkInputs.reduce((sum, chunk) => sum + chunk.charCount, 0),
+    chunkCharLimit: STYLE_ANALYSIS_CHUNK_CONFIG.maxCharsPerChunk,
+    chunkRecordLimit: STYLE_ANALYSIS_CHUNK_CONFIG.maxRecordsPerChunk,
+  };
+
+  const synthesisPrompt = buildFinalStyleSynthesisPrompt({
+    chunkReports,
+    brandContext,
+    profiles,
+    commonPatterns,
+    analysisMeta,
+  });
+  const finalAnalysis = await analyzeWithAI({
+    task: synthesisPrompt.task,
+    systemPrompt: synthesisPrompt.systemPrompt,
+    userContent: synthesisPrompt.userContent,
+    chunkCount: analysisMeta.chunkCount,
+    analyzedRecordCount: analysisMeta.analyzedRecordCount,
+    analysisCoverage: analysisMeta.coverage,
+  });
+
+  if (!finalAnalysis || typeof finalAnalysis !== 'string' || finalAnalysis.trim().length < 40) {
+    throw new Error('AI style analysis synthesis returned empty output.');
+  }
+
+  return {
+    rawAnalysis: finalAnalysis.trim(),
+    analysisMeta,
+    chunkReports,
+  };
+}
+
 async function assignPersonasWithAI(records, classifyWithAI, brandContext) {
   if (typeof classifyWithAI !== 'function') {
     throw new Error('AI persona classification is required for training.');
   }
 
   const assignments = new Map();
-  for (let start = 0; start < records.length; start += 24) {
-    const batch = records.slice(start, start + 24);
-    const prompt = buildPersonaClassificationPrompt(batch, brandContext);
-    const raw = await classifyWithAI({
-      task: 'persona_classification',
-      systemPrompt: prompt.systemPrompt,
-      userContent: prompt.userContent,
-      batchRecords: batch,
-    });
+  const assignmentSources = new Map();
+  let personaRetryCount = 0;
+  let personaRepairUsed = false;
+  let personaRepairCount = 0;
+  let personaFallbackCount = 0;
+  const sourceCounts = { ai: 0, repair: 0, fallback: 0 };
 
-    const parsed = extractJsonArray(raw);
-    if (!Array.isArray(parsed)) {
-      throw new Error('AI persona classification returned invalid JSON.');
+  for (let start = 0; start < records.length; start += PERSONA_CLASSIFIER_CONFIG.batchSize) {
+    const batch = records.slice(start, start + PERSONA_CLASSIFIER_CONFIG.batchSize);
+    const batchAssignments = new Map();
+    const rawOutputs = [];
+
+    for (let attempt = 0; attempt <= PERSONA_CLASSIFIER_CONFIG.retryAttempts; attempt += 1) {
+      const strict = attempt > 0;
+      if (strict) {
+        personaRetryCount += 1;
+      }
+      const prompt = buildPersonaClassificationPrompt(batch, brandContext, { strict });
+      const raw = await classifyWithAI({
+        task: 'persona_classification',
+        systemPrompt: prompt.systemPrompt,
+        userContent: prompt.userContent,
+        batchRecords: batch,
+        classificationAttempt: attempt + 1,
+        strictSchema: strict,
+      });
+      rawOutputs.push(String(raw || ''));
+
+      const parsedAssignments = parsePersonaAssignmentsFromJson(raw);
+      for (const [id, persona] of parsedAssignments.entries()) {
+        if (!batch.some((record) => String(record.id) === id)) {
+          continue;
+        }
+        if (!batchAssignments.has(id)) {
+          batchAssignments.set(id, persona);
+        }
+      }
+
+      if (batchAssignments.size === batch.length) {
+        break;
+      }
     }
 
-    for (const item of parsed) {
-      if (!item || !item.id || !CANONICAL_PERSONAS.includes(item.persona)) {
-        continue;
+    if (batchAssignments.size < batch.length) {
+      const repairedAssignments = repairPersonaAssignmentsFromText(rawOutputs.join('\n\n'));
+      for (const [id, persona] of repairedAssignments.entries()) {
+        if (!batch.some((record) => String(record.id) === id)) {
+          continue;
+        }
+        if (!batchAssignments.has(id)) {
+          batchAssignments.set(id, persona);
+          assignmentSources.set(id, 'repair');
+          personaRepairUsed = true;
+          personaRepairCount += 1;
+          sourceCounts.repair += 1;
+        }
       }
-      assignments.set(String(item.id), item.persona);
     }
 
     for (const record of batch) {
-      if (!assignments.has(String(record.id))) {
-        throw new Error(`AI persona classification did not return persona for message ${record.id}.`);
+      const id = String(record.id);
+      if (batchAssignments.has(id)) {
+        assignments.set(id, batchAssignments.get(id));
+        if (!assignmentSources.has(id)) {
+          assignmentSources.set(id, 'ai');
+          sourceCounts.ai += 1;
+        }
+        continue;
       }
+
+      const fallback = classifyMessagePersona(record.cleanedText);
+      assignments.set(id, fallback.persona);
+      assignmentSources.set(id, 'fallback');
+      sourceCounts.fallback += 1;
+      personaFallbackCount += 1;
     }
   }
 
-  return records.map((record) => ({
-    ...record,
-    persona: assignments.get(String(record.id)) || 'general_update',
-  }));
+  const fallbackRatio = records.length
+    ? personaFallbackCount / records.length
+    : 0;
+  if (fallbackRatio > PERSONA_CLASSIFIER_CONFIG.fallbackRatioThreshold) {
+    throw new Error(
+      `Persona fallback ratio ${fallbackRatio.toFixed(3)} exceeded threshold ${PERSONA_CLASSIFIER_CONFIG.fallbackRatioThreshold.toFixed(2)}.`,
+    );
+  }
+
+  return {
+    records: records.map((record) => {
+      const id = String(record.id);
+      return {
+        ...record,
+        persona: assignments.get(id) || 'general_update',
+        classificationSource: assignmentSources.get(id) || 'fallback',
+      };
+    }),
+    meta: {
+      policy: 'retry_repair_fallback',
+      personaRetryCount,
+      personaRepairUsed,
+      personaRepairCount,
+      personaFallbackCount,
+      personaFallbackRatio: Number(fallbackRatio.toFixed(4)),
+      personaSourceCounts: sourceCounts,
+      fallbackRatioThreshold: PERSONA_CLASSIFIER_CONFIG.fallbackRatioThreshold,
+      retryAttempts: PERSONA_CLASSIFIER_CONFIG.retryAttempts,
+    },
+  };
 }
 
 function readAndProcessDataset(filePath) {
@@ -1096,16 +1631,27 @@ function validateOutputQuality({
   resolvedMode,
   factBlock,
   profile,
+  outputLanguage = DEFAULT_OUTPUT_LANGUAGE,
 }) {
   const warnings = [];
   const output = String(outputText || '');
   const lower = output.toLowerCase();
+  const languageMeta = getOutputLanguageMeta(outputLanguage);
+  const disclosureLine = String(languageMeta?.translationDisclosure || '').trim();
+  const requireDisclosure = Boolean(languageMeta?.requireTranslationDisclosure);
+  const disclosureLower = disclosureLine.toLowerCase();
+  const hasConfiguredDisclosure = disclosureLower && lower.includes(disclosureLower);
+  const hasGenericDisclosure = /translated by ai|adapted by ai|translated & adapted by ai|แปลโดย ai|ดัดแปลงโดย ai|由 ai 翻译|aiにより翻訳|ai가 번역|ໂດຍ ai/.test(lower);
+  const hasDisclosure = Boolean(hasConfiguredDisclosure || hasGenericDisclosure);
 
   if (/as an ai|language model|i am an ai|i'm an ai/.test(lower)) {
     warnings.push('Output contains AI self-reference.');
   }
-  if (/translated by ai|adapted by ai|แปลโดย ai|ดัดแปลงโดย ai/.test(lower)) {
+  if (!requireDisclosure && hasDisclosure) {
     warnings.push('Output still exposes AI involvement.');
+  }
+  if (requireDisclosure && !hasDisclosure) {
+    warnings.push('Output is missing required translation disclosure for non-Thai output.');
   }
 
   const maxLength = profile && profile.avgChars > 0
@@ -1224,6 +1770,8 @@ function rebuildInternalCache(publicCache, records) {
   }, records);
   const brandContext = publicCache.brandContext || {};
   const commonPatterns = publicCache.commonPatterns || extractCommonPatterns(records);
+  const analysis = publicCache.analysis || brandContext.analysisMeta || null;
+  const classification = publicCache.classification || brandContext.classificationMeta || null;
 
   return {
     index,
@@ -1232,6 +1780,8 @@ function rebuildInternalCache(publicCache, records) {
     stats,
     brandContext,
     commonPatterns,
+    analysis,
+    classification,
     dynamicBudgetConfig: computeBudgetConfig(stats),
     defaultPersona: resolveDefaultPersona(stats),
   };
@@ -1323,7 +1873,8 @@ function createStyleTrainer(options = {}) {
       styleGuide: null,
     };
 
-    const classifiedRecords = await assignPersonasWithAI(dataset.records, classifyWithAI, baseBrandContext);
+    const classificationResult = await assignPersonasWithAI(dataset.records, classifyWithAI, baseBrandContext);
+    const classifiedRecords = classificationResult.records;
     const stats = buildDatasetStats(dataset.stats, classifiedRecords);
 
     const profiles = {};
@@ -1332,28 +1883,26 @@ function createStyleTrainer(options = {}) {
     }
 
     const commonPatterns = extractCommonPatterns(classifiedRecords);
-    const analysisPrompt = buildAIAnalysisPrompt(classifiedRecords, baseBrandContext);
-    const aiResult = await analyzeWithAI({
-      task: 'style_analysis',
-      systemPrompt: analysisPrompt.systemPrompt,
-      userContent: analysisPrompt.userContent,
-      sampleCount: analysisPrompt.sampleCount,
+    const analysisResult = await analyzeFullCleanedCorpus({
+      records: classifiedRecords,
+      brandContext: baseBrandContext,
+      profiles,
+      commonPatterns,
+      analyzeWithAI,
     });
 
-    if (!aiResult || typeof aiResult !== 'string' || aiResult.trim().length < 40) {
-      throw new Error('AI style analysis returned empty output.');
-    }
-
     const styleGuide = buildStructuredStyleGuide({
-      rawAnalysis: aiResult,
+      rawAnalysis: analysisResult.rawAnalysis,
       profiles,
       commonPatterns,
     });
 
     const brandContext = {
       ...baseBrandContext,
-      aiAnalysis: aiResult.trim(),
+      aiAnalysis: analysisResult.rawAnalysis,
       styleGuide,
+      analysisMeta: analysisResult.analysisMeta,
+      classificationMeta: classificationResult.meta,
     };
 
     const index = buildRetrievalIndex(classifiedRecords);
@@ -1373,6 +1922,8 @@ function createStyleTrainer(options = {}) {
         ...stats,
         exampleCounts: promptPack.exampleCounts,
       },
+      analysis: analysisResult.analysisMeta,
+      classification: classificationResult.meta,
       prompts: promptPack.prompts,
       profiles,
       brandContext,
@@ -1386,6 +1937,8 @@ function createStyleTrainer(options = {}) {
       stats,
       brandContext,
       commonPatterns,
+      analysis: analysisResult.analysisMeta,
+      classification: classificationResult.meta,
       dynamicBudgetConfig: computeBudgetConfig(stats),
       defaultPersona: resolveDefaultPersona(stats),
     };
@@ -1520,4 +2073,6 @@ module.exports = {
   extractAttachmentInfo,
   buildAIAnalysisPrompt,
   sampleMessagesForAI,
+  buildChunkedStyleAnalysisInputs,
+  buildFinalStyleSynthesisPrompt,
 };

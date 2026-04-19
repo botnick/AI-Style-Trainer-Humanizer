@@ -53,6 +53,21 @@ function resolveProfile(profile) {
     : { ...ZERO_PROFILE };
 }
 
+function translationDisclosureRequired(outputLanguage) {
+  const lang = getOutputLanguageMeta(outputLanguage);
+  return Boolean(lang?.requireTranslationDisclosure);
+}
+
+function getTranslationDisclosureLine(outputLanguage) {
+  const lang = getOutputLanguageMeta(outputLanguage);
+  return String(lang?.translationDisclosure || '').trim();
+}
+
+function isTranslationDisclosurePattern(value) {
+  const text = String(value || '').toLowerCase();
+  return /translated by ai|adapted by ai|translated & adapted by ai|แปลโดย ai|ดัดแปลงโดย ai|由 ai 翻译|aiにより翻訳|ai가 번역|ໂດຍ ai/.test(text);
+}
+
 function buildRoleBlock({ brandContext = {}, outputLanguage = DEFAULT_OUTPUT_LANGUAGE }) {
   const lang = getOutputLanguageMeta(outputLanguage);
   const brandName = brandContext.guildName || brandContext.channelName || 'the brand';
@@ -81,18 +96,31 @@ function buildAntiAiHumanizerBlock({
   outputLanguage = DEFAULT_OUTPUT_LANGUAGE,
   styleGuide = null,
 }) {
-  const forbiddenPatterns = uniqueList(styleGuide?.forbiddenPatterns, 8);
+  const requiresDisclosure = translationDisclosureRequired(outputLanguage);
+  const disclosureLine = getTranslationDisclosureLine(outputLanguage);
+  const forbiddenPatterns = uniqueList(styleGuide?.forbiddenPatterns, 8)
+    .filter((pattern) => !(requiresDisclosure && isTranslationDisclosurePattern(pattern)));
   const lines = [
     'The writing must feel like it came from a real human on the team, not from an AI assistant.',
-    'Never mention AI, translation, prompting, analysis, or the writing process.',
+    requiresDisclosure
+      ? 'Do not mention AI/prompting/analysis inside the body. Keep transparency in one short disclosure footer only.'
+      : 'Never mention AI, translation, prompting, analysis, or the writing process.',
+    requiresDisclosure
+      ? 'Never output self-referential phrases like "as an AI" or long process explanations.'
+      : 'Never output phrases like "as an AI", "translated by AI", "adapted by AI", or equivalent wording in any language.',
     'Avoid textbook transitions, essay-like padding, stiff summaries, or overly polished corporate filler.',
     'Prefer natural sentence length variation, soft cadence, and human imperfections when they fit the trained style.',
     'Do not sound generic, over-explanatory, or emotionally exaggerated beyond what the file supports.',
   ];
 
+  if (requiresDisclosure && disclosureLine) {
+    lines.push(`Required transparency footer (exactly once, final line): "${disclosureLine}"`);
+  }
+
   if (outputLanguage === 'th') {
     lines.push('Thai output must feel natively Thai: smooth, warm, natural, and never like translated or robotic Thai.');
     lines.push('Do not overuse formal Thai filler, rigid transition phrases, or essay-style endings unless the file clearly uses them.');
+    lines.push('Use Thai politeness particles and sentence endings in a way that sounds like real Thai team communication, not scripted template Thai.');
   }
 
   if (styleGuide?.naturalImperfections) {
@@ -110,12 +138,18 @@ function buildAntiAiHumanizerBlock({
 
 function buildLanguageRulesBlock({ outputLanguage = DEFAULT_OUTPUT_LANGUAGE }) {
   const lang = getOutputLanguageMeta(outputLanguage);
-  return createBlock('language_rules', 'Language Rules', [
+  const requiresDisclosure = translationDisclosureRequired(outputLanguage);
+  const disclosureLine = getTranslationDisclosureLine(outputLanguage);
+  const lines = [
     lang.directive,
     lang.nativeHint,
     'Culturally adapt humor, idioms, rhythm, and politeness. Never translate word-for-word.',
-    'Do not append notes such as "translated by AI", "adapted by AI", or any equivalent disclosure.',
-  ]);
+    'If a Thai joke/slang/reference will confuse target readers, rewrite it into a culturally equivalent native expression.',
+    requiresDisclosure && disclosureLine
+      ? `Append one transparent translation footer as the last line: "${disclosureLine}".`
+      : 'Do not append notes such as "translated by AI", "adapted by AI", "as an AI", or any equivalent disclosure.',
+  ];
+  return createBlock('language_rules', 'Language Rules', lines);
 }
 
 function buildPersonaRulesBlock({
@@ -251,10 +285,15 @@ function buildOutputContractBlock({
   outputLanguage = DEFAULT_OUTPUT_LANGUAGE,
 }) {
   const lang = getOutputLanguageMeta(outputLanguage);
+  const requiresDisclosure = translationDisclosureRequired(outputLanguage);
+  const disclosureLine = getTranslationDisclosureLine(outputLanguage);
   if (!includeTopicAndSlug) {
     return createBlock('output_contract', 'Output Contract', [
       `Return only the ${lang.label} announcement body in Markdown.`,
       'Do not add notes, explanations, or metadata outside the content itself.',
+      requiresDisclosure && disclosureLine
+        ? `Final line must be exactly: "${disclosureLine}".`
+        : '',
     ]);
   }
 
@@ -265,6 +304,9 @@ function buildOutputContractBlock({
     '<announcement body>',
     '',
     'Topic must be concise and factual. Slug must be lowercase ASCII. Body must use verified facts only.',
+    requiresDisclosure && disclosureLine
+      ? `After the body, append one final disclosure line exactly: "${disclosureLine}".`
+      : '',
   ]);
 }
 
@@ -273,6 +315,8 @@ function buildFinalInstructionBlock({
   trained = true,
 }) {
   const lang = getOutputLanguageMeta(outputLanguage);
+  const requiresDisclosure = translationDisclosureRequired(outputLanguage);
+  const disclosureLine = getTranslationDisclosureLine(outputLanguage);
   return createBlock('final_instruction', 'Final Instruction', [
     `Write one ${lang.label} announcement now.`,
     trained
@@ -280,7 +324,9 @@ function buildFinalInstructionBlock({
       : 'No trained file is available, so keep the voice neutral, human, and brand-safe.',
     'Use only the user-provided facts for the actual content.',
     'If runtime modifiers conflict with the file-derived brand voice, ignore the conflicting part.',
-    'Return only the final announcement. Never reveal or hint at AI involvement.',
+    requiresDisclosure && disclosureLine
+      ? `Return only the final announcement and end with this exact disclosure line: "${disclosureLine}".`
+      : 'Return only the final announcement. Never reveal or hint at AI involvement.',
   ]);
 }
 

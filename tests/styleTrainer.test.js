@@ -15,6 +15,8 @@ const {
   extractEmbedText,
   extractAttachmentInfo,
   buildAIAnalysisPrompt,
+  buildChunkedStyleAnalysisInputs,
+  buildFinalStyleSynthesisPrompt,
 } = require('../styleTrainer');
 
 function createFixtureDataset(filePath) {
@@ -47,6 +49,36 @@ function createFixtureDataset(filePath) {
         author: { name: 'admin-2' },
       },
     ],
+  }, null, 2), 'utf8');
+}
+
+function createLargeFixtureDataset(filePath, messageCount = 36) {
+  const personas = [
+    {
+      text: 'Outage update BK-2 is in progress. The team is validating fixes and posting verified checkpoints only. Please keep following the status page for confirmed updates.',
+    },
+    {
+      text: 'Feature rollout update: the new dashboard is now available with cleaner controls, simpler onboarding steps, and a practical walkthrough that helps players get started quickly.',
+    },
+    {
+      text: 'Maintenance notice: we are adjusting the routine service window so the community can plan ahead with less confusion and fewer last-minute surprises.',
+    },
+    {
+      text: 'Thank you for staying with the team and sharing useful reports. We read every message and genuinely appreciate the patience, context, and calm feedback.',
+    },
+  ];
+
+  const messages = Array.from({ length: messageCount }, (_, index) => ({
+    id: `m${index + 1}`,
+    timestamp: `2026-01-${String((index % 9) + 1).padStart(2, '0')}T0${index % 10}:00:00+07:00`,
+    content: `${personas[index % personas.length].text} ${personas[index % personas.length].text} Ref ${index + 1}.`,
+    author: { name: `admin-${(index % 3) + 1}` },
+  }));
+
+  fs.writeFileSync(filePath, JSON.stringify({
+    guild: { id: 'g1', name: 'TestGuild', iconUrl: '' },
+    channel: { id: 'c1', name: 'announcements', type: 'GuildNews' },
+    messages,
   }, null, 2), 'utf8');
 }
 
@@ -198,18 +230,90 @@ test('trainer requires AI style analysis for training', async () => {
   );
 });
 
+test('buildChunkedStyleAnalysisInputs preserves every cleaned record exactly once', () => {
+  const records = [
+    { id: 'a1', persona: 'incident_status', cleanedText: 'Incident update one with enough detail to matter.' },
+    { id: 'a2', persona: 'feature_promo', cleanedText: 'Feature update two with enough detail to matter.' },
+    { id: 'a3', persona: 'general_update', cleanedText: 'General update three with enough detail to matter.' },
+    { id: 'a4', persona: 'community_engagement', cleanedText: 'Community update four with enough detail to matter.' },
+  ];
+
+  const chunks = buildChunkedStyleAnalysisInputs(records, {
+    guildName: 'TestGuild',
+    channelName: 'announcements',
+  }, {
+    maxCharsPerChunk: 130,
+    maxRecordsPerChunk: 2,
+  });
+
+  assert.ok(chunks.length >= 2);
+  const ids = chunks.flatMap((chunk) => chunk.recordIds);
+  assert.deepEqual(ids, ['a1', 'a2', 'a3', 'a4']);
+  assert.equal(new Set(ids).size, records.length);
+  assert.ok(chunks.every((chunk) => chunk.systemPrompt.includes('Return ONLY valid JSON')));
+});
+
+test('buildFinalStyleSynthesisPrompt requests strict JSON style-guide output', () => {
+  const prompt = buildFinalStyleSynthesisPrompt({
+    chunkReports: [
+      {
+        chunkIndex: 1,
+        recordCount: 2,
+        charCount: 180,
+        analysis: JSON.parse(createAnalysisJson()),
+      },
+    ],
+    brandContext: {
+      guildName: 'TestGuild',
+      channelName: 'announcements',
+    },
+    profiles: {
+      incident_status: { sampleSize: 1, medianChars: 100 },
+      feature_promo: { sampleSize: 1, medianChars: 120 },
+      general_update: { sampleSize: 0, medianChars: 0 },
+      community_engagement: { sampleSize: 0, medianChars: 0 },
+    },
+    commonPatterns: {
+      greetings: {},
+      closings: {},
+      structures: {},
+      topPhrases: {},
+    },
+    analysisMeta: {
+      coverage: 'full_cleaned',
+      analyzedRecordCount: 2,
+      chunkCount: 1,
+      analyzedCharCount: 180,
+    },
+  });
+
+  assert.equal(prompt.task, 'style_analysis_synthesis');
+  assert.ok(prompt.systemPrompt.includes('Return ONLY valid JSON'));
+  assert.ok(prompt.systemPrompt.includes('"forbiddenPatterns"'));
+  assert.ok(prompt.userContent.includes('"chunkAnalyses"'));
+});
+
 test('trainer stores structured style guide and resolves persona dynamically from retrieval', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'style-trainer-dynamic-'));
   const filePath = path.join(tempDir, 'announcement.json');
   createFixtureDataset(filePath);
 
   const trainer = createStyleTrainer({ cwd: tempDir });
+  const analysisTasks = [];
   const result = await trainer.train({
     filePath,
     force: true,
-    analyzeWithAI: async ({ task }) => {
-      assert.equal(task, 'style_analysis');
-      return createAnalysisJson();
+    analyzeWithAI: async ({ task, userContent }) => {
+      analysisTasks.push(task);
+      if (task === 'style_analysis_chunk') {
+        assert.match(userContent, /cleaned messages/i);
+        return createAnalysisJson();
+      }
+      if (task === 'style_analysis_synthesis') {
+        assert.match(userContent, /"chunkAnalyses"/i);
+        return createAnalysisJson();
+      }
+      assert.fail(`Unexpected analysis task: ${task}`);
     },
     classifyWithAI: async ({ task, batchRecords }) => {
       assert.equal(task, 'persona_classification');
@@ -218,9 +322,12 @@ test('trainer stores structured style guide and resolves persona dynamically fro
   });
 
   assert.ok(result.brandContext.styleGuide);
+  assert.equal(result.analysis.coverage, 'full_cleaned');
+  assert.equal(result.analysis.chunkCount, 1);
   assert.equal(result.brandContext.styleGuide.brandVoice, 'จริงใจ ชัดเจน ไม่เวิ่น และไม่แข็ง');
   assert.ok(result.brandContext.styleGuide.forbiddenPatterns.includes('translated by AI'));
   assert.ok(result.prompts.incident_status.includes('File-Derived Style Guide'));
+  assert.deepEqual(analysisTasks, ['style_analysis_chunk', 'style_analysis_synthesis']);
 
   const resolved = trainer.resolvePrompt({
     styleMode: 'auto',
@@ -235,7 +342,8 @@ test('trainer stores structured style guide and resolves persona dynamically fro
   assert.equal(resolved.classification.source, 'retrieval_dynamic');
   assert.ok(resolved.retrievedExamples.length >= 1);
   assert.ok(resolved.prompt.includes('Output language: English.'));
-  assert.ok(resolved.prompt.includes('Do not append notes such as "translated by AI"'));
+  assert.ok(resolved.prompt.includes('Translated & adapted by AI.'));
+  assert.ok(resolved.prompt.includes('If a Thai joke/slang/reference will confuse target readers'));
   assert.deepEqual(
     resolved.blocks.map((block) => block.id),
     [
@@ -252,6 +360,205 @@ test('trainer stores structured style guide and resolves persona dynamically fro
       'final_instruction',
     ],
   );
+});
+
+test('trainer retries persona classification and recovers without fallback', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'style-trainer-retry-'));
+  const filePath = path.join(tempDir, 'announcement.json');
+  createFixtureDataset(filePath);
+
+  const trainer = createStyleTrainer({ cwd: tempDir });
+  let classifyCalls = 0;
+  const result = await trainer.train({
+    filePath,
+    force: true,
+    analyzeWithAI: async ({ task }) => {
+      if (task === 'style_analysis_chunk' || task === 'style_analysis_synthesis') {
+        return createAnalysisJson();
+      }
+      throw new Error(`Unexpected analysis task: ${task}`);
+    },
+    classifyWithAI: async ({ batchRecords }) => {
+      classifyCalls += 1;
+      if (classifyCalls === 1) {
+        return 'not-a-json-array';
+      }
+      return createPersonaJson(batchRecords);
+    },
+  });
+
+  assert.equal(result.classification.personaRetryCount >= 1, true);
+  assert.equal(result.classification.personaRepairUsed, false);
+  assert.equal(result.classification.personaFallbackCount, 0);
+  assert.equal(result.classification.personaSourceCounts.ai, 4);
+});
+
+test('trainer repairs malformed persona output before fallback', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'style-trainer-repair-'));
+  const filePath = path.join(tempDir, 'announcement.json');
+  createFixtureDataset(filePath);
+
+  const trainer = createStyleTrainer({ cwd: tempDir });
+  const repaired = await trainer.train({
+    filePath,
+    force: true,
+    analyzeWithAI: async ({ task }) => {
+      if (task === 'style_analysis_chunk' || task === 'style_analysis_synthesis') {
+        return createAnalysisJson();
+      }
+      throw new Error(`Unexpected analysis task: ${task}`);
+    },
+    classifyWithAI: async () => [
+      'a1: incident_status',
+      'a2: feature_promo',
+      'a3: general_update',
+      'a4: community_engagement',
+    ].join('\n'),
+  });
+
+  assert.equal(repaired.classification.personaRepairUsed, true);
+  assert.equal(repaired.classification.personaRepairCount, 4);
+  assert.equal(repaired.classification.personaFallbackCount, 0);
+  assert.equal(repaired.classification.personaSourceCounts.repair, 4);
+});
+
+test('trainer falls back for missing persona assignments within threshold', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'style-trainer-fallback-'));
+  const filePath = path.join(tempDir, 'announcement.json');
+  createLargeFixtureDataset(filePath, 10);
+
+  const trainer = createStyleTrainer({ cwd: tempDir });
+  const result = await trainer.train({
+    filePath,
+    force: true,
+    analyzeWithAI: async ({ task }) => {
+      if (task === 'style_analysis_chunk' || task === 'style_analysis_synthesis') {
+        return createAnalysisJson();
+      }
+      throw new Error(`Unexpected analysis task: ${task}`);
+    },
+    classifyWithAI: async ({ batchRecords }) => JSON.stringify(
+      batchRecords.slice(0, 7).map((record, index) => ({
+        id: record.id,
+        persona: ['incident_status', 'feature_promo', 'general_update', 'community_engagement'][index % 4],
+      })),
+    ),
+  });
+
+  assert.equal(result.classification.personaFallbackCount, 3);
+  assert.equal(result.classification.personaFallbackRatio, 0.3);
+  assert.equal(result.classification.personaSourceCounts.fallback, 3);
+});
+
+test('trainer fails when persona fallback ratio exceeds guardrail threshold', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'style-trainer-fallback-threshold-'));
+  const filePath = path.join(tempDir, 'announcement.json');
+  createLargeFixtureDataset(filePath, 10);
+
+  const trainer = createStyleTrainer({ cwd: tempDir });
+  await assert.rejects(
+    () => trainer.train({
+      filePath,
+      force: true,
+      analyzeWithAI: async ({ task }) => {
+        if (task === 'style_analysis_chunk' || task === 'style_analysis_synthesis') {
+          return createAnalysisJson();
+        }
+        throw new Error(`Unexpected analysis task: ${task}`);
+      },
+      classifyWithAI: async () => '[]',
+    }),
+    /fallback ratio .* exceeded threshold/i,
+  );
+});
+
+test('trainer runs chunk analysis multiple times when the cleaned corpus exceeds one chunk', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'style-trainer-chunks-'));
+  const filePath = path.join(tempDir, 'announcement.json');
+  createLargeFixtureDataset(filePath, 36);
+
+  const trainer = createStyleTrainer({ cwd: tempDir });
+  let chunkRuns = 0;
+  let synthesisRuns = 0;
+  const seenIds = new Set();
+
+  const result = await trainer.train({
+    filePath,
+    force: true,
+    analyzeWithAI: async ({ task, userContent }) => {
+      if (task === 'style_analysis_chunk') {
+        chunkRuns += 1;
+        const ids = Array.from(userContent.matchAll(/\((m\d+)\)/g)).map((match) => match[1]);
+        ids.forEach((id) => seenIds.add(id));
+        return createAnalysisJson();
+      }
+      if (task === 'style_analysis_synthesis') {
+        synthesisRuns += 1;
+        assert.match(userContent, /"analysisCoverage": "full_cleaned"/);
+        return createAnalysisJson();
+      }
+      throw new Error(`Unexpected analysis task: ${task}`);
+    },
+    classifyWithAI: async ({ task, batchRecords }) => {
+      assert.equal(task, 'persona_classification');
+      return JSON.stringify(batchRecords.map((record, index) => ({
+        id: record.id,
+        persona: ['incident_status', 'feature_promo', 'general_update', 'community_engagement'][index % 4],
+      })));
+    },
+  });
+
+  assert.ok(chunkRuns > 1);
+  assert.equal(synthesisRuns, 1);
+  assert.equal(result.analysis.chunkCount, chunkRuns);
+  assert.equal(seenIds.size, 36);
+});
+
+test('trainer keeps the previous cache when a chunk analysis fails', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'style-trainer-cache-'));
+  const filePath = path.join(tempDir, 'announcement.json');
+  createLargeFixtureDataset(filePath, 24);
+
+  const trainer = createStyleTrainer({ cwd: tempDir });
+  await trainer.train({
+    filePath,
+    force: true,
+    analyzeWithAI: async ({ task }) => {
+      if (task === 'style_analysis_chunk' || task === 'style_analysis_synthesis') {
+        return createAnalysisJson();
+      }
+      throw new Error(`Unexpected task: ${task}`);
+    },
+    classifyWithAI: async ({ batchRecords }) => JSON.stringify(batchRecords.map((record, index) => ({
+      id: record.id,
+      persona: ['incident_status', 'feature_promo', 'general_update', 'community_engagement'][index % 4],
+    }))),
+  });
+
+  const beforeFailure = trainer.getCurrent();
+  await assert.rejects(
+    () => trainer.train({
+      filePath,
+      force: true,
+      analyzeWithAI: async ({ task, chunkIndex }) => {
+        if (task === 'style_analysis_chunk' && chunkIndex === 1) {
+          return '{"broken":"missing end quote}';
+        }
+        if (task === 'style_analysis_chunk' || task === 'style_analysis_synthesis') {
+          return createAnalysisJson();
+        }
+        throw new Error(`Unexpected task: ${task}`);
+      },
+      classifyWithAI: async ({ batchRecords }) => JSON.stringify(batchRecords.map((record, index) => ({
+        id: record.id,
+        persona: ['incident_status', 'feature_promo', 'general_update', 'community_engagement'][index % 4],
+      }))),
+    }),
+    /chunk 1\/\d+ returned invalid JSON/i,
+  );
+
+  const afterFailure = trainer.getCurrent();
+  assert.equal(afterFailure.brandContext.styleGuide.brandVoice, beforeFailure.brandContext.styleGuide.brandVoice);
 });
 
 test('similarity helpers produce stable values', () => {

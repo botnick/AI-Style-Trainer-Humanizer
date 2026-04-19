@@ -122,6 +122,14 @@ function createFetchStub() {
     const languageMatch = systemContent.match(/Output language:\s*([^.]+)\./i);
     const language = languageMatch ? languageMatch[1] : 'Thai';
     const conciseHint = systemContent.includes('Keep concise') ? ' Keep concise.' : '';
+    const disclosureByLanguage = {
+      English: 'Translated & adapted by AI.',
+      Japanese: 'AIにより翻訳・文脈適応しています。',
+      Korean: 'AI가 번역 및 맥락 적응을 수행했습니다.',
+      Lao: 'ແປ ແລະ ປັບໃຫ້ເໝາະສົມໂດຍ AI',
+      'Simplified Chinese': '由 AI 翻译并本地化适配',
+    };
+    const disclosureLine = disclosureByLanguage[language] || '';
 
     return {
       ok: true,
@@ -143,6 +151,7 @@ function createFetchStub() {
                 '',
                 'Content:',
                 `BK-2 update for ${language}. Check https://status.example.com at 20:00.${conciseHint}`,
+                disclosureLine,
               ].join('\n'),
             },
           },
@@ -230,9 +239,15 @@ test('style training requires API key and preserves trained flow contracts', asy
   assert.equal(response.status, 200);
   const trained = await response.json();
   assert.ok(trained.brandContext.styleGuide);
+  assert.equal(trained.analysis.coverage, 'full_cleaned');
+  assert.equal(trained.analysis.chunkCount, 1);
   assert.equal(trained.brandContext.guildName, 'TestServer');
   assert.ok(trained.prompts.incident_status.includes('File-Derived Style Guide'));
   assert.ok(trained.prompts.community_engagement);
+  assert.equal(
+    capturedPayloads.filter((payload) => String(payload.messages?.[0]?.content || '').includes('Return ONLY valid JSON. No markdown, no code fences, no commentary.')).length,
+    2,
+  );
 
   response = await fetch(`${baseUrl}/api/style/current`);
   assert.equal(response.status, 200);
@@ -265,7 +280,8 @@ test('style training requires API key and preserves trained flow contracts', asy
   assert.equal(chat.statsForNerds.request.outputLanguage, 'en');
   assert.equal(typeof chat.statsForNerds.encoding.languageMixSummary.output.latinChars, 'number');
   assert.ok(chat.statsForNerds.promptComposition.fixedSystemBlocks.includes('file_derived_style_guide'));
-  assert.ok(!chat.outputText.toLowerCase().includes('translated by ai'));
+  assert.ok(chat.outputText.includes('Translated & adapted by AI.'));
+  assert.equal(chat.styleInfo.qualityReport?.ok, true);
 
   const latestChatPayload = capturedPayloads[capturedPayloads.length - 1];
   assert.equal(latestChatPayload.temperature <= 0.25, true);
@@ -301,6 +317,7 @@ test('style training requires API key and preserves trained flow contracts', asy
     String(payload.messages?.[0]?.content || '').includes('Output language: Japanese.')
   ));
   assert.equal(consistencyPayloads.length >= 3, true);
+  assert.ok(consistency.outputs.every((item) => item.text.includes('AIにより翻訳・文脈適応しています。')));
 
   response = await fetch(`${baseUrl}/api/chat/stats`);
   assert.equal(response.status, 200);
