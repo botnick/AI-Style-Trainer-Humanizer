@@ -1,0 +1,19 @@
+{
+  "name": "ai-realms",
+  "version": "1.0.0",
+  "description": "OpenRouter Gemini 2.5 Flash Markdown playground",
+  "main": "server.js",
+  "scripts": {
+    "test": "node tests/styleTrainer.test.js && node tests/api.test.js && node tests/frontendStrings.test.js",
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1"
+  }
+}

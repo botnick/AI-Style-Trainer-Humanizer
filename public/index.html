@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Style Trainer</title>
+  <meta
+    name="description"
+    content="เทรนสไตล์จาก Discord JSON และทดสอบงานเขียน Markdown ผ่าน OpenRouter แบบใช้งานจริง"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/lipis/flag-icons@7.2.3/css/flag-icons.min.css" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="container">
+    <h1>AI Style Playground</h1>
+    <p class="subtitle">เทรนสไตล์จาก Discord JSON แล้วทดสอบ Markdown input/output กับ OpenRouter ได้ในหน้าเดียว</p>
+
+    <section class="card" id="trainer-section">
+      <div class="section-title">
+        <div class="section-icon train">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
+            <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd" />
+          </svg>
+        </div>
+        <h2>เทรนสไตล์</h2>
+        <span class="badge badge-accent">Auto-train</span>
+      </div>
+      <p class="subtitle-inline">
+        อ่าน Discord export JSON เพื่อสร้าง prompt 2 แบบ: <strong>incident/status</strong> และ <strong>feature/promo</strong>
+      </p>
+
+      <form id="style-form">
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="styleFilePath">Training JSON file path (ไฟล์เทรน)</label>
+            <input
+              id="styleFilePath"
+              name="styleFilePath"
+              type="text"
+              placeholder="./your-discord-export.json"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="form-group full">
+            <label class="ai-analysis-toggle">
+              <input type="checkbox" id="useAIAnalysis" name="useAIAnalysis" />
+              <span class="ai-toggle-label">ใช้ AI วิเคราะห์อารมณ์และสไตล์ (ใช้โทเค็น OpenRouter)</span>
+              <span class="ai-toggle-hint">ส่งข้อความตัวอย่างให้ AI สกัด Brand Voice, Tone, Mood เพื่อ output ที่เหมือนของจริงมากที่สุด</span>
+            </label>
+          </div>
+
+          <div class="form-group ai-model-row" id="aiModelRow" hidden>
+            <label for="trainModel">AI Model สำหรับวิเคราะห์</label>
+            <input id="trainModel" name="trainModel" type="text" value="x-ai/grok-4.20-multi-agent" />
+          </div>
+        </div>
+
+        <div class="button-row">
+          <button type="submit" id="trainBtn">Train / Refresh</button>
+          <button type="button" id="loadCurrentBtn" class="secondary">โหลดแคชล่าสุด</button>
+          <button type="button" id="clearCacheBtn" class="danger-btn">ลบแคช</button>
+        </div>
+
+        <div class="train-progress" id="trainProgress" hidden>
+          <div class="train-progress-bar">
+            <div class="train-progress-fill" id="trainProgressFill"></div>
+          </div>
+          <div class="train-progress-phases" id="trainProgressPhases">
+            <span class="train-phase active" data-phase="read">อ่านข้อมูล</span>
+            <span class="train-phase" data-phase="analyze">AI วิเคราะห์</span>
+            <span class="train-phase" data-phase="build">สร้าง Prompt</span>
+            <span class="train-phase" data-phase="done">เสร็จสิ้น</span>
+          </div>
+        </div>
+
+        <div class="status" id="styleStatus"></div>
+      </form>
+
+      <div class="stats-grid" id="styleStats">
+        <div class="stat-box">
+          <div class="stat-label">เทรนเมื่อ</div>
+          <div class="stat-value skeletonable" id="statTrainedAt">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">ไฟล์ต้นทาง</div>
+          <div class="stat-value mono skeletonable" id="statSourceFile">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Hash</div>
+          <div class="stat-value mono skeletonable" id="statHash">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">ข้อความที่เก็บ</div>
+          <div class="stat-value skeletonable" id="statMessages">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Persona Split</div>
+          <div class="stat-value skeletonable" id="statPersona">-</div>
+        </div>
+      </div>
+
+      <div class="preview-grid preview-grid-4col">
+        <article class="card panel">
+          <div class="panel-head">
+            <h3>incident/status (แจ้งปัญหา)</h3>
+            <div class="panel-head-actions">
+              <button type="button" class="small-btn" id="copyIncidentPromptBtn">คัดลอก</button>
+              <button type="button" class="full-btn" data-fullview="incident-prompt" title="ดูเต็ม">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="14" height="14"><path d="M4.75 2A2.75 2.75 0 002 4.75v3.5a.75.75 0 001.5 0v-3.5c0-.69.56-1.25 1.25-1.25h3.5a.75.75 0 000-1.5h-3.5zM15.25 2a.75.75 0 000 1.5h.75c.69 0 1.25.56 1.25 1.25v3.5a.75.75 0 001.5 0v-3.5A2.75 2.75 0 0015.25 2zM3.5 11.75a.75.75 0 00-1.5 0v3.5A2.75 2.75 0 004.75 18h3.5a.75.75 0 000-1.5h-3.5c-.69 0-1.25-.56-1.25-1.25v-3.5zM18 11.75a.75.75 0 00-1.5 0v3.5c0 .69-.56 1.25-1.25 1.25h-3.5a.75.75 0 000 1.5h3.5A2.75 2.75 0 0018 15.25v-3.5z" /></svg>
+                ดูเต็ม
+              </button>
+            </div>
+          </div>
+          <div class="tabs">
+            <span class="tab active" data-target="incident-prompt" data-mode="raw">Raw</span>
+            <span class="tab" data-target="incident-prompt" data-mode="markdown">Markdown</span>
+          </div>
+          <div class="view skeletonable" id="incident-prompt-raw-view"><pre id="incidentPromptRaw">ยังไม่มี prompt</pre></div>
+          <div class="view markdown-view skeletonable" id="incident-prompt-markdown-view" hidden></div>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-head">
+            <h3>feature/promo (ฟีเจอร์)</h3>
+            <div class="panel-head-actions">
+              <button type="button" class="small-btn" id="copyFeaturePromptBtn">คัดลอก</button>
+              <button type="button" class="full-btn" data-fullview="feature-prompt" title="ดูเต็ม">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="14" height="14"><path d="M4.75 2A2.75 2.75 0 002 4.75v3.5a.75.75 0 001.5 0v-3.5c0-.69.56-1.25 1.25-1.25h3.5a.75.75 0 000-1.5h-3.5zM15.25 2a.75.75 0 000 1.5h.75c.69 0 1.25.56 1.25 1.25v3.5a.75.75 0 001.5 0v-3.5A2.75 2.75 0 0015.25 2zM3.5 11.75a.75.75 0 00-1.5 0v3.5A2.75 2.75 0 004.75 18h3.5a.75.75 0 000-1.5h-3.5c-.69 0-1.25-.56-1.25-1.25v-3.5zM18 11.75a.75.75 0 00-1.5 0v3.5c0 .69-.56 1.25-1.25 1.25h-3.5a.75.75 0 000 1.5h3.5A2.75 2.75 0 0018 15.25v-3.5z" /></svg>
+                ดูเต็ม
+              </button>
+            </div>
+          </div>
+          <div class="tabs">
+            <span class="tab active" data-target="feature-prompt" data-mode="raw">Raw</span>
+            <span class="tab" data-target="feature-prompt" data-mode="markdown">Markdown</span>
+          </div>
+          <div class="view skeletonable" id="feature-prompt-raw-view"><pre id="featurePromptRaw">ยังไม่มี prompt</pre></div>
+          <div class="view markdown-view skeletonable" id="feature-prompt-markdown-view" hidden></div>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-head">
+            <h3>general (ประกาศทั่วไป)</h3>
+            <div class="panel-head-actions">
+              <button type="button" class="small-btn" id="copyGeneralPromptBtn">คัดลอก</button>
+              <button type="button" class="full-btn" data-fullview="general-prompt" title="ดูเต็ม">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="14" height="14"><path d="M4.75 2A2.75 2.75 0 002 4.75v3.5a.75.75 0 001.5 0v-3.5c0-.69.56-1.25 1.25-1.25h3.5a.75.75 0 000-1.5h-3.5zM15.25 2a.75.75 0 000 1.5h.75c.69 0 1.25.56 1.25 1.25v3.5a.75.75 0 001.5 0v-3.5A2.75 2.75 0 0015.25 2zM3.5 11.75a.75.75 0 00-1.5 0v3.5A2.75 2.75 0 004.75 18h3.5a.75.75 0 000-1.5h-3.5c-.69 0-1.25-.56-1.25-1.25v-3.5zM18 11.75a.75.75 0 00-1.5 0v3.5c0 .69-.56 1.25-1.25 1.25h-3.5a.75.75 0 000 1.5h3.5A2.75 2.75 0 0018 15.25v-3.5z" /></svg>
+                ดูเต็ม
+              </button>
+            </div>
+          </div>
+          <div class="tabs">
+            <span class="tab active" data-target="general-prompt" data-mode="raw">Raw</span>
+            <span class="tab" data-target="general-prompt" data-mode="markdown">Markdown</span>
+          </div>
+          <div class="view skeletonable" id="general-prompt-raw-view"><pre id="generalPromptRaw">ยังไม่มี prompt</pre></div>
+          <div class="view markdown-view skeletonable" id="general-prompt-markdown-view" hidden></div>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-head">
+            <h3>community (ชุมชน)</h3>
+            <div class="panel-head-actions">
+              <button type="button" class="small-btn" id="copyCommunityPromptBtn">คัดลอก</button>
+              <button type="button" class="full-btn" data-fullview="community-prompt" title="ดูเต็ม">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="14" height="14"><path d="M4.75 2A2.75 2.75 0 002 4.75v3.5a.75.75 0 001.5 0v-3.5c0-.69.56-1.25 1.25-1.25h3.5a.75.75 0 000-1.5h-3.5zM15.25 2a.75.75 0 000 1.5h.75c.69 0 1.25.56 1.25 1.25v3.5a.75.75 0 001.5 0v-3.5A2.75 2.75 0 0015.25 2zM3.5 11.75a.75.75 0 00-1.5 0v3.5A2.75 2.75 0 004.75 18h3.5a.75.75 0 000-1.5h-3.5c-.69 0-1.25-.56-1.25-1.25v-3.5zM18 11.75a.75.75 0 00-1.5 0v3.5c0 .69-.56 1.25-1.25 1.25h-3.5a.75.75 0 000 1.5h3.5A2.75 2.75 0 0018 15.25v-3.5z" /></svg>
+                ดูเต็ม
+              </button>
+            </div>
+          </div>
+          <div class="tabs">
+            <span class="tab active" data-target="community-prompt" data-mode="raw">Raw</span>
+            <span class="tab" data-target="community-prompt" data-mode="markdown">Markdown</span>
+          </div>
+          <div class="view skeletonable" id="community-prompt-raw-view"><pre id="communityPromptRaw">ยังไม่มี prompt</pre></div>
+          <div class="view markdown-view skeletonable" id="community-prompt-markdown-view" hidden></div>
+        </article>
+      </div>
+    </section>
+
+
+    <section class="card" id="chat-section">
+      <div class="section-title">
+        <div class="section-icon chat">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
+            <path fill-rule="evenodd" d="M3.43 2.524A41.29 41.29 0 0110 2c2.236 0 4.43.18 6.57.524 1.437.231 2.43 1.49 2.43 2.902v5.148c0 1.413-.993 2.67-2.43 2.902a41.202 41.202 0 01-5.183.501l-2.992 2.293A.75.75 0 017 15.69V13.13a41.612 41.612 0 01-3.57-.656C2.004 12.243 1 10.987 1 9.574V5.426c0-1.413.993-2.67 2.43-2.902z" clip-rule="evenodd" />
+          </svg>
+        </div>
+        <h2>ทดสอบแชต</h2>
+        <span class="badge badge-alt">OpenRouter</span>
+      </div>
+
+      <form id="chat-form">
+        <div class="form-grid">
+          <div class="form-group full">
+            <label for="apiKey">OpenRouter API Key (ไม่ต้องใส่ถ้าตั้งไว้ใน <code>.env</code>)</label>
+            <input id="apiKey" name="apiKey" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+          </div>
+
+          <div class="form-group">
+            <label for="model">โมเดล AI (Model)</label>
+            <input id="model" name="model" type="text" value="google/gemini-2.5-flash" />
+          </div>
+
+          <div class="form-group">
+            <label for="temperature">ความหลากหลาย (Temperature)</label>
+            <div class="slider-container">
+              <input id="temperature" name="temperature" type="range" min="0" max="1.5" step="0.05" value="0.7" />
+              <output class="range-value" id="temperatureValue">0.70</output>
+            </div>
+            <div class="slider-labels">
+              <span>คงที่</span>
+              <span>หลากหลาย</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="maxTokens">จำนวนโทเค็นสูงสุด (Max Tokens)</label>
+            <input id="maxTokens" name="maxTokens" type="number" min="1" value="1024" />
+          </div>
+
+          <div class="form-group full">
+            <label for="systemPrompt">คำสั่งเพิ่มเติม (Extra System Prompt)</label>
+            <div class="preset-chip-row" id="presetChipRow">
+              <select id="extraPreset" name="extraPreset" class="preset-select">
+                <option value="" selected>เลือก preset เพิ่ม...</option>
+                <option value="thai_baseline">นักเขียนภาษาไทย</option>
+                <option value="fun">ปรับให้สนุกขึ้น</option>
+                <option value="concise">เขียนให้กระชับ</option>
+                <option value="emoji">เพิ่ม emoji</option>
+                <option value="formal_plus">เขียนให้เป็นทางการมากขึ้น</option>
+                <option value="sad_victim">ประกาศแบบหดหู่ เป็นเหยื่อ</option>
+                <option value="formal_short_pity">ทางการสั้น ๆ ให้น่าเห็นใจขึ้น</option>
+                <option value="sorrowful">สลด น่าเห็นใจ</option>
+                <option value="official">ประกาศทางการ</option>
+                <option value="drama_light">ดราม่านิด ๆ</option>
+                <option value="formal_meme">เป็นทางการติดมีม</option>
+                <option value="make_thankful">ให้น่าขอบคุณทีมงานมากขึ้น</option>
+                <option value="pressure_pity">กดดันให้น่าเห็นใจมากขึ้น</option>
+                <option value="normal">แบบธรรมดา</option>
+                <option value="casual">ไม่เป็นทางการ</option>
+              </select>
+            </div>
+            <div class="active-chips" id="activeChips"></div>
+            <textarea
+              id="systemPrompt"
+              name="systemPrompt"
+              placeholder="เพิ่มกติกาหรือทิศทางเฉพาะงานนี้ หรือเลือก preset จากด้านบน"
+            ></textarea>
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="useTrainedStyle" name="useTrainedStyle" checked />
+              <span>ใช้สไตล์ที่เทรน</span>
+              <span class="info-icon" data-tooltip="เปิด: AI จะเขียนงานโดยเลียนแบบสไตล์ของเพจ (ต้องเทรนสไตล์ก่อน)&#10;ปิด: ให้ AI ตอบกลับด้วยคำพูดปกติ (ไม่เลียนแบบสไตล์)">i</span>
+            </label>
+          </div>
+
+          <div class="form-group">
+            <label for="styleMode">โหมดสไตล์ (Style Mode)</label>
+            <select id="styleMode" name="styleMode">
+              <option value="auto" selected>auto (เลือกอัตโนมัติ)</option>
+              <option value="incident_status">incident/status (แจ้งปัญหา/สถานะ)</option>
+              <option value="feature_promo">feature/promo (ฟีเจอร์/โปรโมชัน)</option>
+              <option value="general_update">general update (ประกาศทั่วไป)</option>
+              <option value="community_engagement">community (ชุมชน/ขอบคุณ)</option>
+            </select>
+          </div>
+
+          <div class="form-group full">
+            <label>ภาษาที่ต้องการ (Output Language)</label>
+            <div class="language-checkbox-grid" role="group" aria-label="Output Language">
+              <label class="lang-option"><input type="checkbox" name="outputLanguage" value="th" checked /><span class="fi fi-th"></span> ไทย</label>
+              <label class="lang-option"><input type="checkbox" name="outputLanguage" value="en" /><span class="fi fi-us"></span> English</label>
+              <label class="lang-option"><input type="checkbox" name="outputLanguage" value="lo" /><span class="fi fi-la"></span> ລາວ</label>
+              <label class="lang-option"><input type="checkbox" name="outputLanguage" value="zh" /><span class="fi fi-cn"></span> 中文</label>
+              <label class="lang-option"><input type="checkbox" name="outputLanguage" value="ja" /><span class="fi fi-jp"></span> 日本語</label>
+              <label class="lang-option"><input type="checkbox" name="outputLanguage" value="ko" /><span class="fi fi-kr"></span> 한국어</label>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="styleBudgetMode">งบ Prompt <span class="label-hint">(ปริมาณข้อมูลที่ส่งไป AI)</span></label>
+            <select id="styleBudgetMode" name="styleBudgetMode">
+              <option value="quality" selected>คุณภาพสูงสุด (quality)</option>
+              <option value="balanced">สมดุล (balanced)</option>
+              <option value="lean">ประหยัด (lean)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="consistencyMode">โหมดความสม่ำเสมอ <span class="label-hint">(ควบคุมความคงที่ของ output)</span></label>
+            <select id="consistencyMode" name="consistencyMode">
+              <option value="stable" selected>เสถียร (stable)</option>
+              <option value="strict">เข้มงวด (strict)</option>
+              <option value="creative">สร้างสรรค์ (creative)</option>
+            </select>
+          </div>
+
+          <div class="form-group full">
+            <label for="userPrompt">ข้อความจากผู้ใช้</label>
+            <textarea
+              id="userPrompt"
+              name="userPrompt"
+              placeholder="# พิมพ์ brief ได้เลย&#10;&#10;- ระบุ Topic / Slug ที่อยากได้&#10;- ใส่ข้อมูลจริงที่ต้องมีในประกาศ&#10;- รองรับ Markdown เต็มรูปแบบ"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="button-row">
+          <button type="submit" id="sendBtn">ส่งไป OpenRouter</button>
+          <button type="button" id="consistencyBtn" class="secondary">ทดสอบความสม่ำเสมอ 5 รอบ</button>
+        </div>
+        <div class="status" id="status"></div>
+      </form>
+    </section>
+
+    <section class="card" id="io-preview-section">
+      <div class="preview-grid">
+        <article class="card panel">
+          <div class="panel-head">
+            <h2>อินพุต</h2>
+            <div class="panel-head-actions">
+              <button type="button" class="full-btn" data-fullview="input" title="ดูเต็ม">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
+                  <path d="M4.75 2A2.75 2.75 0 002 4.75v3.5a.75.75 0 001.5 0v-3.5c0-.69.56-1.25 1.25-1.25h3.5a.75.75 0 000-1.5h-3.5zM15.25 2a.75.75 0 000 1.5h.75c.69 0 1.25.56 1.25 1.25v3.5a.75.75 0 001.5 0v-3.5A2.75 2.75 0 0015.25 2zM3.5 11.75a.75.75 0 00-1.5 0v3.5A2.75 2.75 0 004.75 18h3.5a.75.75 0 000-1.5h-3.5c-.69 0-1.25-.56-1.25-1.25v-3.5zM18 11.75a.75.75 0 00-1.5 0v3.5c0 .69-.56 1.25-1.25 1.25h-3.5a.75.75 0 000 1.5h3.5A2.75 2.75 0 0018 15.25v-3.5z" />
+                </svg>
+                ดูเต็ม
+              </button>
+            </div>
+          </div>
+          <div class="tabs">
+            <span class="tab active" data-target="input" data-mode="raw">Raw</span>
+            <span class="tab" data-target="input" data-mode="markdown">Markdown</span>
+          </div>
+          <div class="view" id="input-raw-view"><pre id="inputRaw">ยังไม่มีอินพุต</pre></div>
+          <div class="view markdown-view" id="input-markdown-view" hidden></div>
+        </article>
+
+        <article class="card panel">
+          <div class="panel-head">
+            <h2>เอาต์พุต</h2>
+            <div class="panel-head-actions">
+              <button type="button" class="small-btn" id="copyOutputBtn">คัดลอก</button>
+              <button type="button" class="full-btn" data-fullview="output" title="ดูเต็ม">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
+                  <path d="M4.75 2A2.75 2.75 0 002 4.75v3.5a.75.75 0 001.5 0v-3.5c0-.69.56-1.25 1.25-1.25h3.5a.75.75 0 000-1.5h-3.5zM15.25 2a.75.75 0 000 1.5h.75c.69 0 1.25.56 1.25 1.25v3.5a.75.75 0 001.5 0v-3.5A2.75 2.75 0 0015.25 2zM3.5 11.75a.75.75 0 00-1.5 0v3.5A2.75 2.75 0 004.75 18h3.5a.75.75 0 000-1.5h-3.5c-.69 0-1.25-.56-1.25-1.25v-3.5zM18 11.75a.75.75 0 00-1.5 0v3.5c0 .69-.56 1.25-1.25 1.25h-3.5a.75.75 0 000 1.5h3.5A2.75 2.75 0 0018 15.25v-3.5z" />
+                </svg>
+                ดูเต็ม
+              </button>
+            </div>
+          </div>
+          <div class="tabs">
+            <span class="tab active" data-target="output" data-mode="raw">Raw</span>
+            <span class="tab" data-target="output" data-mode="markdown">Markdown</span>
+          </div>
+          <div class="view skeletonable" id="output-raw-view"><pre id="outputRaw">ยังไม่มีเอาต์พุต</pre></div>
+          <div class="view markdown-view skeletonable" id="output-markdown-view" hidden></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="card collapsible-section nerd-section-v2" id="nerd-section">
+      <button type="button" class="collapsible-toggle" id="nerdToggle">
+        <span class="collapsible-title">สถิติขั้นสูง (Stats for Nerds)</span>
+        <span class="collapsible-arrow" id="nerdArrow">&#9660;</span>
+      </button>
+      <div class="collapsible-body" id="nerdBody" hidden>
+        <div class="nerd-toolbar">
+          <div class="nerd-toolbar-tabs">
+            <button type="button" class="nerd-tab active" data-nerd-panel="chat">สถิติแชต</button>
+            <button type="button" class="nerd-tab" data-nerd-panel="train">สถิติเทรน</button>
+            <button type="button" class="nerd-tab" data-nerd-panel="raw">Raw JSON</button>
+          </div>
+          <div class="nerd-toolbar-actions">
+            <button type="button" class="small-btn" id="copyNerdChatBtn">คัดลอกแชต</button>
+            <button type="button" class="small-btn" id="copyNerdTrainBtn">คัดลอกเทรน</button>
+          </div>
+        </div>
+
+        <div class="nerd-panel active" id="nerdPanelChat" data-panel="chat">
+          <div class="nerd-empty-state" id="nerdChatEmpty">
+            <p>ยังไม่มีสถิติแชต</p>
+            <span>ส่งคำขอหรือรันทดสอบความสม่ำเสมอก่อน แล้วค่อยกลับมาดูรายละเอียด</span>
+          </div>
+          <div class="nerd-chat-content" id="nerdChatContent" style="display:none">
+            <div class="nerd-type-row" id="nerdChatTypeRow">
+              <span class="nerd-type-badge" id="nerdChatTypeBadge">chat</span>
+              <span class="nerd-type-label" id="nerdChatTypeLabel"></span>
+            </div>
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">การตั้งค่าคำขอ</h4>
+              <div class="nerd-kv-grid nerd-kv-grid-4col" id="nerdReqConfig"></div>
+            </div>
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">องค์ประกอบ Prompt</h4>
+              <div class="nerd-prompt-metrics" id="nerdPromptMetrics"></div>
+            </div>
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">ผลตอบกลับ</h4>
+              <div class="nerd-kv-grid nerd-kv-grid-2col" id="nerdResponseGrid"></div>
+            </div>
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">การใช้โทเค็น</h4>
+              <div class="nerd-token-section" id="nerdTokenSection"></div>
+            </div>
+            <div class="nerd-card-group" id="nerdQualityGroup" style="display:none">
+              <h4 class="nerd-group-title">รายงานคุณภาพ</h4>
+              <div class="nerd-quality-content" id="nerdQualityContent"></div>
+            </div>
+            <div class="nerd-card-group" id="nerdVerdictGroup" style="display:none">
+              <h4 class="nerd-group-title">ผลทดสอบความสม่ำเสมอ</h4>
+              <div class="nerd-verdict-content" id="nerdVerdictContent"></div>
+            </div>
+            <div class="nerd-card-group" id="nerdMatrixGroup" style="display:none">
+              <h4 class="nerd-group-title">ตาราง Similarity</h4>
+              <div class="nerd-matrix-content" id="nerdMatrixContent"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="nerd-panel" id="nerdPanelTrain" data-panel="train">
+          <div class="nerd-empty-state" id="nerdTrainEmpty">
+            <p>ยังไม่มีสถิติเทรน</p>
+            <span>กดเทรนสไตล์ก่อน แล้วระบบจะแสดงข้อมูล dataset และ prompt ให้ครบ</span>
+          </div>
+          <div class="nerd-train-content" id="nerdTrainContent" style="display:none">
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">ข้อมูลการเทรน</h4>
+              <div class="nerd-kv-grid nerd-kv-grid-2col" id="nerdTrainMeta"></div>
+            </div>
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">รายละเอียด Dataset</h4>
+              <div class="nerd-dataset-section" id="nerdDatasetSection"></div>
+            </div>
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">ขนาด Prompt ที่สร้าง</h4>
+              <div class="nerd-prompt-sizes" id="nerdPromptSizes"></div>
+            </div>
+            <div class="nerd-card-group">
+              <h4 class="nerd-group-title">Persona และตัวอย่าง</h4>
+              <div class="nerd-persona-section" id="nerdPersonaSection"></div>
+            </div>
+            <div class="nerd-card-group" id="nerdProfilesGroup" style="display:none">
+              <h4 class="nerd-group-title">โปรไฟล์สไตล์</h4>
+              <div class="nerd-profiles-content" id="nerdProfilesContent"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="nerd-panel" id="nerdPanelRaw" data-panel="raw">
+          <div class="preview-grid nerd-grid">
+            <article class="card panel">
+              <div class="panel-head">
+                <h3>Chat / Consistency (Raw)</h3>
+              </div>
+              <div class="view skeletonable" id="nerd-chat-view">
+                <pre id="nerdChatStats">No chat stats yet.</pre>
+              </div>
+            </article>
+            <article class="card panel">
+              <div class="panel-head">
+                <h3>Training / Dataset (Raw)</h3>
+              </div>
+              <div class="view skeletonable" id="nerd-train-view">
+                <pre id="nerdTrainStats">No training stats yet.</pre>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card collapsible-section" id="curl-section">
+      <button type="button" class="collapsible-toggle" id="curlToggle">
+        <span class="collapsible-title">ตัวอย่าง cURL หลังเทรน</span>
+        <span class="collapsible-arrow" id="curlArrow">&#9660;</span>
+      </button>
+      <div class="collapsible-body" id="curlBody" hidden>
+        <div class="nerd-toolbar">
+          <div class="nerd-toolbar-tabs" id="sampleTabs">
+            <span class="nerd-tab active" data-sample="backend_all_in_one">cURL ผ่าน Local API</span>
+            <span class="nerd-tab" data-sample="openrouter_incident">cURL OpenRouter (incident)</span>
+            <span class="nerd-tab" data-sample="openrouter_feature">cURL OpenRouter (feature)</span>
+          </div>
+          <div class="nerd-toolbar-actions">
+            <button type="button" class="small-btn" id="copyActiveSampleBtn">คัดลอก</button>
+            <button type="button" class="full-btn" data-fullview="sample-command" title="ดูเต็ม">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="14" height="14">
+                <path d="M4.75 2A2.75 2.75 0 002 4.75v3.5a.75.75 0 001.5 0v-3.5c0-.69.56-1.25 1.25-1.25h3.5a.75.75 0 000-1.5h-3.5zM15.25 2a.75.75 0 000 1.5h.75c.69 0 1.25.56 1.25 1.25v3.5a.75.75 0 001.5 0v-3.5A2.75 2.75 0 0015.25 2zM3.5 11.75a.75.75 0 00-1.5 0v3.5A2.75 2.75 0 004.75 18h3.5a.75.75 0 000-1.5h-3.5c-.69 0-1.25-.56-1.25-1.25v-3.5zM18 11.75a.75.75 0 00-1.5 0v3.5c0 .69-.56 1.25-1.25 1.25h-3.5a.75.75 0 000 1.5h3.5A2.75 2.75 0 0018 15.25v-3.5z" />
+              </svg>
+              ดูเต็ม
+            </button>
+          </div>
+        </div>
+        <div class="view skeletonable"><pre id="sampleCommandRaw">เทรนสไตล์ก่อนเพื่อสร้างตัวอย่าง cURL</pre></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-overlay" id="previewModal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 id="modalTitle">ดูเต็ม</h3>
+        <div class="modal-header-actions">
+          <button type="button" class="small-btn" id="modalCopyBtn">คัดลอก</button>
+          <button type="button" class="modal-close-btn" id="modalCloseBtn" title="ปิด (Esc)">&#10005;</button>
+        </div>
+      </div>
+      <div class="modal-tabs">
+        <span class="modal-tab active" data-modal-mode="rendered">Rendered</span>
+        <span class="modal-tab" data-modal-mode="raw">Raw</span>
+      </div>
+      <div class="modal-body" id="modalBody">
+        <div class="markdown-view" id="modalRendered"></div>
+        <pre class="modal-raw-code" id="modalRaw" hidden></pre>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
